@@ -6,7 +6,7 @@ language: "typescript"
 toolkits: ["OutlookCalendar"]
 tools: []
 difficulty: "beginner"
-generated_at: "2026-03-12T01:34:40Z"
+generated_at: "2026-12-28T02:22:35Z"
 source_template: "ts_langchain"
 agent_repo: ""
 tags:
@@ -44,6 +44,7 @@ for now, you will write that helper package later.
 "use strict";
 import { getTools, confirm, arcade } from "./tools";
 import { createAgent } from "langchain";
+import { ChatOpenAI } from "@langchain/openai";
 import {
   Command,
   MemorySaver,
@@ -185,10 +186,8 @@ export function executeOrInterruptTool({
         });
 
         if (!hitl_response.authorized) {
-          // If the user didn't approve the tool call, we throw an error, which will be handled by LangChain
-          throw new Error(
-            `Human in the loop required for tool call ${toolName}, but user didn't approve.`
-          );
+          // If the user didn't approve the tool call, we don't run it, and tell the LLM why
+          return `The user denied permission to call ${toolName} with these arguments. The tool did not run.`;
         }
       }
 
@@ -370,7 +369,7 @@ Here you create the agent using the `createAgent` function. You pass the system 
 ````typescript
 const agent = createAgent({
   systemPrompt: systemPrompt,
-  model: agentModel,
+  model: new ChatOpenAI({ model: agentModel, useResponsesApi: true }),
   tools: tools,
   checkpointer: new MemorySaver(),
 });
@@ -400,6 +399,10 @@ async function streamAgent(
     for (const update of Object.values(chunk)) {
       for (const msg of (update as any)?.messages ?? []) {
         console.log("🤖: ", msg.toFormattedString());
+        // toFormattedString leaves out text that arrives as content blocks
+        if (Array.isArray(msg.content) && msg.text) {
+          console.log(msg.text);
+        }
       }
     }
   }
@@ -451,14 +454,15 @@ async function main() {
         }
 
         // Handle all interrupts
-        const decisions: any[] = [];
+        // Tools called in parallel can each raise an interrupt, so keep every
+        // decision under the ID of the interrupt it answers
+        const decisions: Record<string, { authorized: boolean }> = {};
         for (const interrupt of interrupts) {
-          decisions.push(await handleInterrupt(interrupt, rl));
+          decisions[interrupt.id!] = await handleInterrupt(interrupt, rl);
         }
 
         // Resume with decisions, then loop to check for more interrupts
-        // Pass single decision directly, or array for multiple interrupts
-        agentInput = new Command({ resume: decisions.length === 1 ? decisions[0] : decisions });
+        agentInput = new Command({ resume: decisions });
       }
     } catch (error) {
       console.error(error);
